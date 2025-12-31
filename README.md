@@ -1,12 +1,13 @@
-# Voice Agent (FastAPI + Whisper + Rasa NLU + DeepSeek + Piper)
+# Voice Agent (FastAPI + Deepgram STT + DeepSeek + Deepgram Streaming TTS)
 
-A clean, modular, CPU-friendly **Voice Chatbot** project:
+Real-time **voice assistant** with:
 
-- Microphone audio (client) → `POST /voice` (server)
-- **Whisper STT**: speech → text
-- **Rasa NLU**: intent classification + rule responses
-- **DeepSeek Chat**: open conversation fallback
-- **Piper TTS**: text → speech (WAV)
+- **Deepgram STT** (speech → text)
+- **DeepSeek LLM** (token streaming)
+- **Deepgram Streaming TTS** (WebSocket, audio streamed while tokens arrive)
+- **React UI** (live audio playback + live assistant text)
+
+The assistant response is produced in **Markdown** (rendered in the UI), and the backend strips Markdown before sending text into TTS.
 
 ## 1) Project structure
 
@@ -15,113 +16,74 @@ voice_agent/
   app/
     main.py
     config/settings.py
-    stt/whisper_stt.py
-    nlu/rasa_client.py
-    nlu/intents.py
+    stt/deepgram_stt.py
     llm/deepseek_client.py
-    tts/piper_tts.py
+    tts/deepgram_tts.py
     orchestrator/dialog_manager.py
-    utils/audio.py
     utils/logger.py
-  rasa/
-    data/nlu.yml
-    data/rules.yml
-    domain.yml
-    config.yml
-  scripts/
-    start_rasa.sh
-    start_server.sh
+  frontend/
+    src/
+    package.json
   requirements.txt
-  .env
+  .env.example
   README.md
 ```
 
 ## 2) Prerequisites
 
-- **Python 3.10 (64-bit)** recommended.
-- On Windows, Rasa does not install cleanly on Python 3.12/3.13, so use Python 3.10 for this project.
-- This project pins FastAPI to a version that works with **Pydantic v1**, because Rasa 3.6.x depends on Pydantic v1.
-- CPU-only environment (works on Core i5 / 16GB RAM)
-- A DeepSeek API key
-- Piper installed (binary) and a Piper voice model (`.onnx`)
+- Python 3.10+ recommended
+- Node.js 18+ recommended (for the React frontend)
+- API keys:
+  - Deepgram (`DEEPGRAM_API_KEY`)
+  - DeepSeek (`DEEPSEEK_API_KEY`)
 
-## 3) Setup
+## 3) Setup (Backend)
 
 ### Create a virtual environment
 
 Windows PowerShell:
 
-```
-py -3.10 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+```powershell
+py -m venv .venv
+\.\.venv\Scripts\Activate.ps1
 ```
 
 ### Install dependencies
 
-```
+```powershell
 pip install -r requirements.txt
 ```
 
-This installs both:
-
-- FastAPI voice server dependencies
-- Rasa (to run the NLU REST service)
-
 ## 4) Configure environment
 
-Edit `.env` and set:
+Copy `.env.example` to `.env` and fill in your keys:
 
-- `DEEPSEEK_API_KEY`
-- `PIPER_BIN` (path or `piper`)
-- `PIPER_MODEL` (path to `.onnx`)
-- optionally `PIPER_CONFIG`
+```text
+DEEPGRAM_API_KEY=...
+DEEPSEEK_API_KEY=...
+```
 
-## 5) Run Rasa (NLU service)
+Important:
+
+- Do **not** commit `.env` (it is ignored by `.gitignore`).
+
+## 5) Run the server
 
 From `voice_agent/`:
 
-Use the same `.venv` (Python 3.10) where you installed `requirements.txt`.
-
-### Option A: bash script (Git Bash / WSL)
-
-```
-bash scripts/start_rasa.sh
+```powershell
+python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### Option B: manual (works anywhere)
+Backend is available at:
 
-```
-rasa train --domain rasa/domain.yml --data rasa/data --config rasa/config.yml --out rasa/models
-rasa run --enable-api --cors "*" --port 5005 --model rasa/models
-```
+- `http://localhost:8000`
 
-Verify:
-
-- `http://localhost:5005/version`
-
-## 6) Run the FastAPI server
-
-From `voice_agent/`:
-
-### Option A: bash script
-
-```
-bash scripts/start_server.sh
-```
-
-### Option B: manual
-
-```
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-
-## 6.1) Run the React UI (frontend)
-
-The frontend lives in `voice_agent/frontend`.
+## 6) Run the React UI (Frontend)
 
 From `voice_agent/frontend`:
 
-```bash
+```powershell
 npm install
 npm run dev
 ```
@@ -130,42 +92,45 @@ Open:
 
 - `http://localhost:5173`
 
-The UI records your microphone, sends it to `POST http://localhost:8000/voice`, and plays back the returned WAV.
-
 If your backend is not on port 8000, create `voice_agent/frontend/.env`:
 
-```
+```text
 VITE_API_BASE_URL=http://localhost:8000
 ```
 
-## 7) Call the API
+## 7) API Endpoints
 
-### Request
+### Streaming (recommended)
 
-`POST http://localhost:8000/voice`
+- `POST /voice/stream`
+  - form-data: `file` = WAV
+  - returns: `application/octet-stream` audio stream (`linear16` PCM)
+  - headers:
+    - `X-User-Text`
+    - `X-Request-Id`
+    - `X-Audio-Sample-Rate`
+    - `X-Audio-Encoding`
 
-Form-data:
-- `file`: a `.wav` file
+- `POST /chat/stream`
+  - json: `{ "text": "..." }`
+  - returns: `application/octet-stream` audio stream (`linear16` PCM)
+  - headers: same as above
 
-### Example (curl)
+- `GET /assistant-text/stream/{request_id}`
+  - returns: `text/event-stream` (SSE)
+  - used by the UI to display assistant text incrementally
 
-```
-curl -X POST "http://localhost:8000/voice" \
-  -F "file=@your_audio.wav" \
-  --output response.wav
-```
+### Non-streaming
 
-## 8) Routing logic (Rasa vs DeepSeek)
+- `POST /voice` (WAV in, WAV out)
+- `POST /chat` (text in, WAV out)
+- `POST /transcribe` (WAV in, JSON out)
 
-- Every request first calls `POST /model/parse` on Rasa.
-- If intent is one of the fixed intents in `app/nlu/intents.py` **and** confidence ≥ `NLU_CONFIDENCE_THRESHOLD`, we ask Rasa for the response via `/webhooks/rest/webhook`.
-- Otherwise we call DeepSeek Chat.
+## 8) Notes
 
-## 9) Example DeepSeek prompt format
-
-Implemented in `app/orchestrator/dialog_manager.py`:
-
-- `system`: "You are a helpful voice assistant..."
-- `user`: the transcribed text
-
-You can extend this to include conversation history later.
+- The frontend plays live audio using the WebAudio API.
+- Backend logs include timing metrics such as:
+  - STT time
+  - time-to-first-token
+  - time-to-first-audio
+  - total
