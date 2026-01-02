@@ -1,4 +1,0 @@
-# Rasa runs best on Python 3.10/3.11.
-# Create a separate venv for Rasa (do NOT install into the FastAPI venv on Python 3.12/3.13).
-
-rasa>=3.6,<4.0
